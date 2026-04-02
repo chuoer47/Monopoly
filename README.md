@@ -1,102 +1,123 @@
 # 托管式大富翁
 
-项目现在包含两套入口：
+一个可本地部署的 Python 大富翁项目，包含两套入口：
 
-- `run_web.bat`：原有单机托管版 Streamlit UI，端口 `8501`
-- `run_realtime.bat`：真正多人实时联机版 FastAPI + WebSocket UI，端口 `8601`
+- `run_web.bat`：单机托管版，基于 Streamlit，端口 `8501`
+- `run_realtime.bat`：多人实时联机版，基于 FastAPI + WebSocket，端口 `8601`
 
-两套入口都使用同一个核心规则引擎，支持纯托管、内置策略、自定义 Python 策略、暂停/继续、按棋子动画完成后再推进下一回合。
+两套入口共用同一套规则引擎，支持纯托管、内置策略、自定义 Python 策略、暂停/继续、动画配速、破产结算和最终排名。
+
+## 功能概览
+
+- 纯托管自动推进，无需玩家手动操作
+- 掷骰、移动、过起点领薪、买地、拍卖、租金、税费、监狱、卡牌、抵押/解押、破产淘汰
+- 三种内置策略：激进、稳健、保守
+- 大厅内编写和保存自定义策略，房间中只选择策略
+- 多人实时联机房间、房主控制开始/暂停/继续/解散
+- 开局后切换独立对局页，棋盘持续渲染，避免频繁闪动
+
+## 环境要求
+
+- Windows
+- 已安装 Conda，并满足以下任一条件：
+  - `conda` 已加入 `PATH`
+  - 或已设置环境变量 `CONDA_EXE`
+
+项目默认使用名为 `monopoly_hosted` 的 conda 环境，依赖定义见 [environment.yml](environment.yml)。
 
 ## 快速开始
 
-1. 双击或执行 `create_env.bat`
-2. 单机托管版执行 `run_web.bat`
-3. 多人实时联机版执行 `run_realtime.bat`
+1. 创建或更新环境
 
-多人实时联机版默认访问地址：
+```bat
+create_env.bat
+```
 
-- 本机：`http://localhost:8601`
-- 同校园网其他设备：`http://你的IPv4:8601`
+2. 启动单机版
 
-## 多人实时联机
+```bat
+run_web.bat
+```
 
-`run_realtime.bat` 会直接使用目标环境中的 Python 启动 `uvicorn`，不再依赖 `conda run`，避免 Windows 临时文件占用导致的启动失败。
+访问：`http://localhost:8501`
 
-当前多人联机能力包括：
+3. 启动多人实时版
 
-- 房主创建房间，其他玩家通过 6 位房间号加入
-- 每个玩家先在大厅策略库里命名并保存自定义 Python 托管策略，进入房间后只做选择
-- 开局后自动进入独立对局页，不再在大厅页实时重绘棋盘
-- 房主统一控制开始、暂停、继续、动画配速、解散房间
-- 服务端权威推进，所有客户端通过 WebSocket 实时同步棋盘、日志、资产榜和回合状态
+```bat
+run_realtime.bat
+```
 
-当前限制：
+访问：`http://localhost:8601`
 
-- 房间状态保存在内存中，服务端重启后房间会消失
-- 自定义策略是轻量受限执行，不是完全隔离沙箱
+如果只想检查脚本会调用什么命令，可使用：
 
-## 校园网内访问
+```bat
+create_env.bat --dry-run
+run_web.bat --dry-run
+run_realtime.bat --dry-run
+```
 
-两个入口都监听 `0.0.0.0`，局域网设备可以直接访问你的电脑。
+## 校园网 / 局域网访问
 
-1. 启动对应服务
-2. 执行 `ipconfig` 查看本机 IPv4
-3. 让其他人访问：
-   - Streamlit 单机托管版：`http://你的IPv4:8501`
-   - 实时联机版：`http://你的IPv4:8601`
-4. 如果别人打不开，先检查：
-   - 你们是否真的在同一个可互通网段
-   - Windows 防火墙是否放行了 TCP `8501` 或 `8601`
-   - 校园网是否启用了终端隔离 / AP isolation
+两个服务都监听 `0.0.0.0`。启动后，其他同网段设备可通过你的 IPv4 访问：
 
-## 已实现规则
+- 单机版：`http://你的IPv4:8501`
+- 多人实时版：`http://你的IPv4:8601`
 
-- 掷骰子、移动、路过起点领薪水
-- 地产购买、简化拍卖、房屋/酒店投资
-- 过路费缴纳、税费、破产淘汰
-- 监狱、出狱卡、双骰额外回合、三次双骰进监狱
-- 抵押、解押
-- 机会 / 命运卡
-- 最终资产排名
+如果其他设备无法访问，优先检查：
 
-## 预置策略
-
-- `1` 激进型：尽量买地、积极拍卖、积极盖房、优先解押
-- `2` 稳健型：只买相对便宜的地块，保留更多现金，再谨慎建房
-- `3` 保守型：只吃工资，不买地、不拍卖、不建房
+- 双方是否在同一可互通网段
+- Windows 防火墙是否放行对应端口
+- 校园网是否启用了终端隔离
 
 ## 自定义策略
 
-单机托管版：
+### 单机版
 
-- 编辑 [strategies/custom_strategies.py](/f:/Monopoly/strategies/custom_strategies.py)
-- 或在 Streamlit 侧边栏页面 [1_策略工坊.py](/f:/Monopoly/pages/1_策略工坊.py) 中直接编写并热加载
+- 可在 Streamlit 页面 [pages/1_策略工坊.py](pages/1_策略工坊.py) 中编写
+- 也可直接编辑 [strategies/custom_strategies.py](strategies/custom_strategies.py)
 
-实时联机版：
+### 多人实时版
 
-- 每个玩家在自己的房间页面内单独保存内置策略或自定义 Python 策略
-- 自定义策略函数入口固定为 `def decide(ctx): ...`
+- 在大厅策略库中命名、编写并保存策略
+- 进入房间后只选择策略，不在房间里写代码
+- 自定义策略入口固定为：
 
-## Git 管理
-
-仓库已经初始化 Git。常用命令：
-
-```powershell
-git status
-git add -A
-git commit -m "your message"
+```python
+def decide(ctx):
+    return {}
 ```
 
-## 冒烟测试
+常用字段：
 
-单机托管核心规则：
+- `ctx["phase"]`: `land` / `auction` / `jail` / `invest` / `unmortgage`
+- `ctx["player"]`: 当前玩家状态
+- `ctx["space"]`: 当前地块信息
+- `ctx["game"]`: 全局棋盘、玩家列表、日志、上回合信息
 
-```powershell
-D:\software\anaconda\envs\monopoly_hosted\python.exe .\scripts\smoke_test.py
+允许返回的键：
+
+- `buy_property`
+- `max_auction_bid`
+- `pay_to_leave_jail`
+- `use_jail_card`
+- `build_budget`
+- `unmortgage_budget`
+
+## 测试
+
+在已创建好的 conda 环境中执行：
+
+```bat
+conda run -n monopoly_hosted python scripts\smoke_test.py
+conda run -n monopoly_hosted python scripts\realtime_smoke_test.py
 ```
 
-多人实时联机 API + WebSocket：
+## 目录说明
 
-```powershell
-D:\software\anaconda\envs\monopoly_hosted\python.exe .\scripts\realtime_smoke_test.py
-```
+- [app.py](app.py)：单机 Streamlit 入口
+- [realtime_server.py](realtime_server.py)：多人实时服务入口
+- [monopoly/](monopoly/)：核心规则引擎、数据和策略接口
+- [multiplayer/](multiplayer/)：房间服务与多人策略运行时
+- [realtime_ui/](realtime_ui/)：多人实时前端页面
+- [scripts/](scripts/)：冒烟测试与批处理辅助脚本
