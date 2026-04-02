@@ -20,6 +20,14 @@ def post(client: TestClient, path: str, payload: dict) -> dict:
     return response.json()
 
 
+def receive_until_type(websocket, expected_type: str, max_messages: int = 12) -> dict:
+    for _ in range(max_messages):
+        payload = websocket.receive_json()
+        if payload.get("type") == expected_type:
+            return payload
+    raise SystemExit(f"Realtime smoke test failed: websocket did not receive {expected_type}.")
+
+
 def stop_room_loops() -> None:
     for room in rooms.rooms.values():
         room.status = "finished"
@@ -132,9 +140,24 @@ def main() -> None:
             if resumed_turn_number < paused_turn_number:
                 raise SystemExit("Realtime smoke test failed: turn number moved backwards.")
 
+            dissolved = post(client, f"/api/rooms/{room_code}/dissolve", {"player_id": host_id})
+            if dissolved["status"] != "closed":
+                raise SystemExit("Realtime smoke test failed: room was not dissolved.")
+
+            closed_message = receive_until_type(websocket, "room_closed")
+
+            reconnect_response = client.post(
+                f"/api/rooms/{room_code}/reconnect",
+                json={"player_id": host_id},
+            )
+            if reconnect_response.status_code == 200:
+                raise SystemExit("Realtime smoke test failed: dissolved room still accepts reconnect.")
+            if room_code in rooms.rooms:
+                raise SystemExit("Realtime smoke test failed: dissolved room still exists in memory.")
+
             print("Realtime room:", room_code)
-            print("Status:", resumed_state["status"])
-            print("Turn number:", resumed_turn_number)
+            print("Status before dissolve:", resumed_state["status"])
+            print("Turn number before dissolve:", resumed_turn_number)
             print("Players:", ", ".join(player["name"] for player in resumed_state["players"]))
 
     stop_room_loops()

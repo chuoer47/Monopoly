@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import asyncio
 import random
-import string
 import uuid
 from dataclasses import dataclass, field
 from typing import Any
@@ -213,6 +212,36 @@ class RoomService:
         await self.broadcast_room(room_code)
         return self.serialize_room(room)
 
+    async def dissolve_room(self, room_code: str, player_id: str) -> dict[str, Any]:
+        room = self._get_room(room_code)
+        sockets: list[WebSocket] = []
+        loop_task: asyncio.Task | None = None
+
+        async with room.lock:
+            self._require_host(room, player_id)
+            room.status = "closed"
+            room.resume_event.set()
+            loop_task = room.loop_task
+            room.loop_task = None
+            for player in room.players:
+                player.connected = False
+            for items in room.connections.values():
+                sockets.extend(items)
+            room.connections.clear()
+            self._unregister_room_runtime_strategies(room)
+            self.rooms.pop(room.room_code, None)
+
+        current_task = asyncio.current_task()
+        if loop_task is not None and loop_task is not current_task and not loop_task.done():
+            loop_task.cancel()
+            try:
+                await loop_task
+            except asyncio.CancelledError:
+                pass
+
+        await self._close_room_connections(sockets, room.room_code, "房主已解散房间。")
+        return {"room_code": room.room_code, "status": "closed"}
+
     async def connect(self, room_code: str, player_id: str, websocket: WebSocket) -> None:
         room = self._get_room(room_code)
         await websocket.accept()
@@ -342,6 +371,23 @@ class RoomService:
         for key in list(room.runtime_strategy_keys):
             unregister_strategy(key)
         room.runtime_strategy_keys.clear()
+
+    async def _close_room_connections(self, sockets: list[WebSocket], room_code: str, reason: str) -> None:
+        payload = {
+            "type": "room_closed",
+            "room_code": room_code,
+            "reason": reason,
+        }
+        for websocket in sockets:
+            try:
+                await websocket.send_json(payload)
+            except Exception:
+                pass
+        for websocket in sockets:
+            try:
+                await websocket.close(code=4408, reason=reason)
+            except Exception:
+                pass
 
     def _generate_room_code(self) -> str:
         alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"

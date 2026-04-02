@@ -161,6 +161,11 @@ button.secondary {
   color: var(--ink);
 }
 
+button.danger-button {
+  background: linear-gradient(145deg, #b74a3b, #cb6859);
+  color: white;
+}
+
 button:disabled {
   opacity: 0.48;
   cursor: not-allowed;
@@ -193,6 +198,10 @@ button:disabled {
   margin-top: 10px;
   color: var(--danger);
   font-size: 14px;
+}
+
+.auth-message-box {
+  padding: 0 4px;
 }
 
 .hidden {

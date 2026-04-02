@@ -150,6 +150,14 @@ async def resume_room(room_code: str, payload: ControlPayload) -> dict:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
+@app.post("/api/rooms/{room_code}/dissolve")
+async def dissolve_room(room_code: str, payload: ControlPayload) -> dict:
+    try:
+        return await rooms.dissolve_room(room_code, payload.player_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
 @app.websocket("/ws/rooms/{room_code}/{player_id}")
 async def room_ws(room_code: str, player_id: str, websocket: WebSocket) -> None:
     try:

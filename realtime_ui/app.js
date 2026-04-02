@@ -5,6 +5,7 @@ const state = {
   socket: null,
   pingTimer: null,
   reconnectTimer: null,
+  suppressReconnect: false,
   editorDirty: false,
   lastAnimatedTurn: null,
 };
@@ -24,6 +25,7 @@ const colorStyles = {
 const el = {
   connectionBadge: document.getElementById("connectionBadge"),
   authPanel: document.getElementById("authPanel"),
+  authMessageBox: document.getElementById("authMessageBox"),
   roomPanel: document.getElementById("roomPanel"),
   createName: document.getElementById("createName"),
   createRoomButton: document.getElementById("createRoomButton"),
@@ -41,6 +43,7 @@ const el = {
   startButton: document.getElementById("startButton"),
   pauseButton: document.getElementById("pauseButton"),
   resumeButton: document.getElementById("resumeButton"),
+  dissolveButton: document.getElementById("dissolveButton"),
   messageBox: document.getElementById("messageBox"),
   playersList: document.getElementById("playersList"),
   builtinStrategyForm: document.getElementById("builtinStrategyForm"),
@@ -75,6 +78,13 @@ function clearSession() {
   localStorage.removeItem(sessionKey);
 }
 
+function clearReconnectTimer() {
+  if (state.reconnectTimer) {
+    clearTimeout(state.reconnectTimer);
+    state.reconnectTimer = null;
+  }
+}
+
 async function request(path, payload) {
   const response = await fetch(path, {
     method: "POST",
@@ -101,8 +111,29 @@ function isHost() {
 }
 
 function setMessage(text = "", type = "error") {
-  el.messageBox.textContent = text;
-  el.messageBox.style.color = type === "success" ? "var(--success)" : "var(--danger)";
+  const colorMap = {
+    success: "var(--success)",
+    info: "var(--muted)",
+    error: "var(--danger)",
+  };
+  const color = colorMap[type] || colorMap.error;
+  [el.messageBox, el.authMessageBox].forEach((node) => {
+    node.textContent = text;
+    node.style.color = color;
+  });
+}
+
+function resetClientState(message = "", type = "info") {
+  state.suppressReconnect = true;
+  closeSocket();
+  clearSession();
+  state.room = null;
+  state.roomCode = null;
+  state.playerId = null;
+  state.editorDirty = false;
+  state.lastAnimatedTurn = null;
+  renderRoom();
+  setMessage(message, type);
 }
 
 function escapeHtml(value) {
@@ -349,15 +380,18 @@ function renderRoom() {
   el.startButton.disabled = !host || !lobby;
   el.pauseButton.disabled = !host || state.room.status !== "running";
   el.resumeButton.disabled = !host || state.room.status !== "paused";
+  el.dissolveButton.disabled = !host;
 }
 
 async function createRoom() {
   const payload = await request("/api/rooms/create", { player_name: el.createName.value.trim() || "玩家" });
+  state.suppressReconnect = false;
   state.room = payload.room;
   state.roomCode = payload.room_code;
   state.playerId = payload.player_id;
   state.editorDirty = false;
   saveSession();
+  setMessage("", "info");
   renderRoom();
   connectSocket();
 }
@@ -365,11 +399,13 @@ async function createRoom() {
 async function joinRoom() {
   const roomCode = el.joinRoomCode.value.trim().toUpperCase();
   const payload = await request(`/api/rooms/${roomCode}/join`, { player_name: el.joinName.value.trim() || "玩家" });
+  state.suppressReconnect = false;
   state.room = payload.room;
   state.roomCode = payload.room_code;
   state.playerId = payload.player_id;
   state.editorDirty = false;
   saveSession();
+  setMessage("", "info");
   renderRoom();
   connectSocket();
 }
@@ -378,10 +414,12 @@ async function reconnectSavedSession() {
   const saved = loadSession();
   if (!saved) return;
   const payload = await request(`/api/rooms/${saved.roomCode}/reconnect`, { player_id: saved.playerId });
+  state.suppressReconnect = false;
   state.room = payload.room;
   state.roomCode = payload.room_code;
   state.playerId = payload.player_id;
   state.editorDirty = false;
+  setMessage("", "info");
   renderRoom();
   connectSocket();
 }
@@ -416,19 +454,35 @@ async function roomControl(action) {
   await request(`/api/rooms/${state.roomCode}/${action}`, { player_id: state.playerId });
 }
 
+async function dissolveRoom() {
+  if (!isHost()) {
+    throw new Error("只有房主可以解散房间。");
+  }
+  const confirmed = window.confirm("确定解散房间吗？所有玩家都会被踢回大厅。");
+  if (!confirmed) return;
+  await request(`/api/rooms/${state.roomCode}/dissolve`, { player_id: state.playerId });
+  resetClientState("房间已解散。", "success");
+}
+
 function closeSocket() {
+  clearReconnectTimer();
   if (state.pingTimer) {
     clearInterval(state.pingTimer);
     state.pingTimer = null;
   }
   if (state.socket) {
-    state.socket.close();
+    const socket = state.socket;
     state.socket = null;
+    socket.onopen = null;
+    socket.onmessage = null;
+    socket.onclose = null;
+    socket.close();
   }
 }
 
 function connectSocket() {
   closeSocket();
+  state.suppressReconnect = false;
   const protocol = location.protocol === "https:" ? "wss" : "ws";
   const socket = new WebSocket(`${protocol}://${location.host}/ws/rooms/${state.roomCode}/${state.playerId}`);
   state.socket = socket;
@@ -451,15 +505,26 @@ function connectSocket() {
     if (payload.type === "room_state") {
       state.room = payload.room;
       renderRoom();
+      return;
+    }
+    if (payload.type === "room_closed") {
+      resetClientState(payload.reason || "房间已关闭。");
     }
   };
 
   socket.onclose = () => {
+    if (state.socket === socket) {
+      state.socket = null;
+    }
     el.connectionBadge.textContent = "已断开";
-    if (!state.roomCode || !state.playerId) return;
+    if (state.suppressReconnect || !state.roomCode || !state.playerId) return;
     state.reconnectTimer = setTimeout(() => {
-      reconnectSavedSession().catch(() => {
-        el.connectionBadge.textContent = "重连失败";
+      reconnectSavedSession().catch((error) => {
+        if (error.message.includes("房间不存在") || error.message.includes("玩家不存在")) {
+          resetClientState(error.message);
+        } else {
+          el.connectionBadge.textContent = "重连失败";
+        }
       });
     }, 1800);
   };
@@ -481,6 +546,7 @@ function setupEvents() {
   el.startButton.addEventListener("click", () => roomControl("start").catch((error) => setMessage(error.message)));
   el.pauseButton.addEventListener("click", () => roomControl("pause").catch((error) => setMessage(error.message)));
   el.resumeButton.addEventListener("click", () => roomControl("resume").catch((error) => setMessage(error.message)));
+  el.dissolveButton.addEventListener("click", () => dissolveRoom().catch((error) => setMessage(error.message)));
 
   el.animationRange.addEventListener("input", () => {
     el.animationLabel.textContent = `${el.animationRange.value} ms / 格`;
@@ -504,6 +570,6 @@ function setupEvents() {
 
 setupEvents();
 renderRoom();
-reconnectSavedSession().catch(() => {
-  clearSession();
+reconnectSavedSession().catch((error) => {
+  resetClientState(error.message || "未找到可恢复的房间。");
 });
