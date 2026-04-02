@@ -141,7 +141,7 @@ def render_event_log(snapshot: dict) -> None:
         st.write("等待开始。")
 
     st.subheader("最近日志")
-    for line in snapshot["logs"]:
+    for line in snapshot["logs"][:15]:
         st.caption(line)
 
 

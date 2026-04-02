@@ -20,6 +20,19 @@ const colorStyles = {
   green: "#3f9562",
   darkblue: "#2d5596",
 };
+const MAX_SYSTEM_LOGS = 15;
+const BOARD_HINT_TEXT = "独立对局页只渲染棋盘与日志，不再刷新大厅布局。";
+const boardDom = {
+  size: 0,
+  boardEl: null,
+  tokensLayer: null,
+  centerLabelEl: null,
+  centerActionEl: null,
+  centerTurnEl: null,
+  centerHintEl: null,
+  cells: new Map(),
+  tokens: new Map(),
+};
 
 const el = {
   connectionBadge: document.getElementById("connectionBadge"),
@@ -37,6 +50,7 @@ const el = {
   dissolveButton: document.getElementById("dissolveButton"),
   messageBox: document.getElementById("messageBox"),
   boardMount: document.getElementById("boardMount"),
+  gameRulesCard: document.getElementById("gameRulesCard"),
   rankingTable: document.getElementById("rankingTable"),
   playersList: document.getElementById("playersList"),
   turnEvents: document.getElementById("turnEvents"),
@@ -150,6 +164,49 @@ function tokenPosition(index, slot, boardSize) {
   return [baseX + dx, baseY + dy];
 }
 
+function clearBoardDom() {
+  boardDom.size = 0;
+  boardDom.boardEl = null;
+  boardDom.tokensLayer = null;
+  boardDom.centerLabelEl = null;
+  boardDom.centerActionEl = null;
+  boardDom.centerTurnEl = null;
+  boardDom.centerHintEl = null;
+  boardDom.cells.clear();
+  boardDom.tokens.clear();
+}
+
+function boardSizePx() {
+  const mountWidth = el.boardMount?.clientWidth || 0;
+  if (mountWidth > 0) {
+    return Math.min(760, Math.floor(mountWidth));
+  }
+  const viewportWidth = window.innerWidth < 1080 ? window.innerWidth - 56 : 760;
+  return Math.max(260, Math.min(760, viewportWidth));
+}
+
+function describeLastAction(game) {
+  const lastTurn = game.last_turn || {};
+  if (!lastTurn.player_id) {
+    return {
+      actionText: "等待第一回合行动",
+      detailText: `总回合：${game.turn_number}`,
+    };
+  }
+
+  const actor = game.players.find((player) => player.player_id === lastTurn.player_id)?.name
+    || lastTurn.player_name
+    || "未知玩家";
+  const moveCount = Math.max(0, (lastTurn.path || []).length - 1);
+  const startName = game.board[lastTurn.start_position]?.name || `位置 ${lastTurn.start_position ?? "-"}`;
+  const endName = game.board[lastTurn.end_position]?.name || `位置 ${lastTurn.end_position ?? "-"}`;
+  const moveLabel = moveCount > 0 ? `移动 ${moveCount} 格` : "未发生位移";
+  return {
+    actionText: `上一步：${actor} ${moveLabel}`,
+    detailText: `${startName} → ${endName} · 总回合：${game.turn_number}`,
+  };
+}
+
 function renderPlayers() {
   if (!state.room?.game) {
     el.playersList.innerHTML = "<div class='log-item'>等待玩家数据。</div>";
@@ -157,8 +214,12 @@ function renderPlayers() {
   }
 
   const currentId = state.room.game.current_player_id;
+  const rankingByName = Object.fromEntries(
+    (state.room.game.ranking || []).map((item) => [item["玩家"], item["净资产"]]),
+  );
   el.playersList.innerHTML = state.room.game.players.map((player) => {
     const active = player.player_id === currentId ? " active-player-row" : "";
+    const netWorth = player.net_worth ?? rankingByName[player.name] ?? player.cash ?? 0;
     return `
       <div class="player-row compact-player-row${active}">
         <div>
@@ -170,7 +231,7 @@ function renderPlayers() {
         </div>
         <div>
           <div>现金 ¥${player.cash}</div>
-          <div>净资产 ¥${player.net_worth}</div>
+          <div>净资产 ¥${netWorth}</div>
         </div>
       </div>
     `;
@@ -205,17 +266,136 @@ function renderLogs(game) {
     .map((line) => `<div class="log-item">${escapeHtml(line)}</div>`)
     .join("") || "<div class='log-item'>暂无回合事件。</div>";
   el.systemLogs.innerHTML = (game.logs || [])
+    .slice(0, MAX_SYSTEM_LOGS)
     .map((line) => `<div class="log-item">${escapeHtml(line)}</div>`)
     .join("") || "<div class='log-item'>暂无系统日志。</div>";
 }
 
-function renderBoard(game) {
+function ensureBoardDom(game, boardSize) {
+  if (boardDom.boardEl && boardDom.size === boardSize) {
+    return false;
+  }
+
+  clearBoardDom();
+  boardDom.size = boardSize;
+
+  const boardWrap = document.createElement("div");
+  boardWrap.className = "board-wrap";
+
+  const boardEl = document.createElement("div");
+  boardEl.className = "board";
+  boardEl.style.width = `${boardSize}px`;
+  boardEl.style.height = `${boardSize}px`;
+  boardWrap.appendChild(boardEl);
+
+  game.board.forEach((space) => {
+    const [row, col] = boardGridPosition(space.index);
+    const cellEl = document.createElement("div");
+    cellEl.className = "cell";
+    cellEl.style.gridRow = String(row + 1);
+    cellEl.style.gridColumn = String(col + 1);
+
+    const accentEl = document.createElement("div");
+    accentEl.className = "cell-accent";
+    const nameEl = document.createElement("div");
+    nameEl.className = "cell-name";
+    const detailEl = document.createElement("div");
+    detailEl.className = "cell-detail";
+    const ownerEl = document.createElement("div");
+    ownerEl.className = "cell-owner";
+    const buildEl = document.createElement("div");
+    buildEl.className = "cell-build";
+
+    cellEl.append(accentEl, nameEl, detailEl, ownerEl, buildEl);
+    boardEl.appendChild(cellEl);
+
+    boardDom.cells.set(space.index, {
+      cellEl,
+      accentEl,
+      nameEl,
+      detailEl,
+      ownerEl,
+      buildEl,
+    });
+  });
+
+  const centerPanel = document.createElement("div");
+  centerPanel.className = "center-panel";
+  centerPanel.innerHTML = `
+    <h3>MONOPOLY LIVE</h3>
+    <p data-role="board-label">等待开局</p>
+    <p data-role="board-action">等待第一回合行动</p>
+    <p data-role="board-turn">总回合：0</p>
+    <p data-role="board-hint">${escapeHtml(BOARD_HINT_TEXT)}</p>
+  `;
+  boardEl.appendChild(centerPanel);
+
+  const tokensLayer = document.createElement("div");
+  tokensLayer.className = "token-layer";
+  boardEl.appendChild(tokensLayer);
+
+  boardDom.boardEl = boardEl;
+  boardDom.tokensLayer = tokensLayer;
+  boardDom.centerLabelEl = centerPanel.querySelector('[data-role="board-label"]');
+  boardDom.centerActionEl = centerPanel.querySelector('[data-role="board-action"]');
+  boardDom.centerTurnEl = centerPanel.querySelector('[data-role="board-turn"]');
+  boardDom.centerHintEl = centerPanel.querySelector('[data-role="board-hint"]');
+
+  el.boardMount.innerHTML = "";
+  el.boardMount.appendChild(boardWrap);
+  return true;
+}
+
+function updateBoardCells(game) {
+  const players = game.players;
+  game.board.forEach((space) => {
+    const refs = boardDom.cells.get(space.index);
+    if (!refs) return;
+    const owner = players.find((player) => player.player_id === space.owner_id);
+    const accent = colorStyles[space.color_group] || "#6b7a90";
+    const detail = space.price ? `¥${space.price}` : (space.tax_amount ? `¥${space.tax_amount}` : "");
+    const buildingText = space.houses === 5 ? "酒店" : (space.houses ? `${space.houses} 房` : "");
+
+    refs.cellEl.style.setProperty("--accent-color", accent);
+    refs.cellEl.style.setProperty("--owner", owner ? owner.color : "transparent");
+    refs.nameEl.textContent = space.name;
+    refs.detailEl.textContent = detail;
+    refs.ownerEl.textContent = owner ? owner.name : "银行";
+    refs.buildEl.textContent = `${buildingText}${space.mortgaged ? " / 抵押" : ""}`;
+  });
+}
+
+function animateTokenAlongPath(tokenEl, points, durationMs) {
+  tokenEl.getAnimations().forEach((animation) => animation.cancel());
+  if (points.length < 2 || typeof tokenEl.animate !== "function") {
+    const finalPoint = points[points.length - 1];
+    tokenEl.style.left = `${finalPoint[0]}px`;
+    tokenEl.style.top = `${finalPoint[1]}px`;
+    return;
+  }
+
+  const startPoint = points[0];
+  const finalPoint = points[points.length - 1];
+  tokenEl.style.left = `${startPoint[0]}px`;
+  tokenEl.style.top = `${startPoint[1]}px`;
+  tokenEl.animate(
+    points.map((point) => ({
+      left: `${point[0]}px`,
+      top: `${point[1]}px`,
+    })),
+    {
+      duration: durationMs,
+      easing: "linear",
+      fill: "forwards",
+    },
+  );
+  tokenEl.style.left = `${finalPoint[0]}px`;
+  tokenEl.style.top = `${finalPoint[1]}px`;
+}
+
+function updateBoardTokens(game, boardSize, animateTurn, movedPlayerId, movingPath) {
   const board = game.board;
   const players = game.players;
-  const lastTurn = game.last_turn || {};
-  const movedPlayerId = lastTurn.player_id;
-  const movedPath = lastTurn.path || [];
-  const boardSize = Math.min(760, window.innerWidth < 1080 ? window.innerWidth - 56 : 760);
   const finalPositions = Object.fromEntries(players.map((player) => [player.player_id, player.position]));
 
   const occupancy = {};
@@ -231,82 +411,87 @@ function renderBoard(game) {
     });
   });
 
+  const liveIds = new Set(players.map((player) => player.player_id));
+  Array.from(boardDom.tokens.keys()).forEach((playerId) => {
+    if (liveIds.has(playerId)) return;
+    boardDom.tokens.get(playerId)?.remove();
+    boardDom.tokens.delete(playerId);
+  });
+
+  players.forEach((player) => {
+    let tokenEl = boardDom.tokens.get(player.player_id);
+    if (!tokenEl) {
+      tokenEl = document.createElement("div");
+      tokenEl.className = "token";
+      tokenEl.dataset.playerId = player.player_id;
+      boardDom.tokensLayer.appendChild(tokenEl);
+      boardDom.tokens.set(player.player_id, tokenEl);
+    }
+
+    tokenEl.textContent = player.bankrupt ? "X" : player.token;
+    tokenEl.style.background = player.color;
+    tokenEl.style.opacity = player.bankrupt ? "0.45" : "1";
+
+    const finalPoint = tokenPositions[player.player_id];
+    if (!finalPoint) return;
+
+    if (animateTurn && player.player_id === movedPlayerId && movingPath.length > 1) {
+      animateTokenAlongPath(
+        tokenEl,
+        movingPath,
+        state.room.animation_step_ms * Math.max(1, movingPath.length - 1),
+      );
+      return;
+    }
+
+    tokenEl.getAnimations().forEach((animation) => animation.cancel());
+    tokenEl.style.left = `${finalPoint[0]}px`;
+    tokenEl.style.top = `${finalPoint[1]}px`;
+  });
+}
+
+function renderBoard(game) {
+  const lastTurn = game.last_turn || {};
+  const movedPlayerId = lastTurn.player_id;
+  const movedPath = lastTurn.path || [];
+  const boardSize = boardSizePx();
+  const rebuilt = ensureBoardDom(game, boardSize);
+
   let movingPath = [];
   if (movedPlayerId && movedPath.length > 0) {
+    const occupancy = {};
+    game.players.forEach((player) => {
+      if (!occupancy[player.position]) occupancy[player.position] = [];
+      occupancy[player.position].push(player.player_id);
+    });
+    const finalPositions = Object.fromEntries(game.players.map((player) => [player.player_id, player.position]));
     const finalSlot = (occupancy[finalPositions[movedPlayerId]] || [movedPlayerId]).indexOf(movedPlayerId);
     movingPath = movedPath.map((index, stepIndex) => tokenPosition(index, stepIndex === movedPath.length - 1 ? finalSlot : 0, boardSize));
   }
 
-  const animateTurn = movingPath.length > 1 && state.lastAnimatedTurn !== game.turn_number;
-  const animationDuration = state.room.animation_step_ms * Math.max(1, movingPath.length - 1);
-  const keyframes = animateTurn ? `
-    @keyframes roomMove {
-      ${movingPath.map((point, index) => {
-        const percent = Math.round((index / (movingPath.length - 1)) * 100);
-        return `${percent}% { left:${point[0]}px; top:${point[1]}px; }`;
-      }).join("\n")}
-    }
-  ` : "";
-
-  const cells = board.map((space) => {
-    const [row, col] = boardGridPosition(space.index);
-    const owner = players.find((player) => player.player_id === space.owner_id);
-    const accent = colorStyles[space.color_group] || "#6b7a90";
-    const detail = space.price ? `¥${space.price}` : (space.tax_amount ? `¥${space.tax_amount}` : "");
-    const buildingText = space.houses === 5 ? "酒店" : (space.houses ? `${space.houses} 房` : "");
-    return `
-      <div class="cell" style="grid-row:${row + 1};grid-column:${col + 1};--accent-color:${accent};--owner:${owner ? owner.color : "transparent"};">
-        <div class="cell-accent"></div>
-        <div class="cell-name">${escapeHtml(space.name)}</div>
-        <div class="cell-detail">${escapeHtml(detail)}</div>
-        <div class="cell-owner">${escapeHtml(owner ? owner.name : "银行")}</div>
-        <div class="cell-build">${escapeHtml(buildingText)}${space.mortgaged ? " / 抵押" : ""}</div>
-      </div>
-    `;
-  }).join("");
-
-  const tokens = players.map((player) => {
-    const finalPoint = tokenPositions[player.player_id];
-    const startPoint = animateTurn && player.player_id === movedPlayerId ? movingPath[0] : finalPoint;
-    const style = [
-      `left:${startPoint[0]}px`,
-      `top:${startPoint[1]}px`,
-      `background:${player.color}`,
-      `opacity:${player.bankrupt ? 0.45 : 1}`,
-    ];
-    if (animateTurn && player.player_id === movedPlayerId) {
-      style.push(`animation: roomMove ${animationDuration}ms linear forwards`);
-    }
-    return `<div class="token" style="${style.join(";")}">${player.bankrupt ? "X" : player.token}</div>`;
-  }).join("");
-
-  const currentPlayer = players.find((player) => player.player_id === game.current_player_id);
-  const boardLabel = game.winner_id ? "游戏结束" : `当前行动：${currentPlayer ? currentPlayer.name : "-"}`;
-
-  el.boardMount.innerHTML = `
-    <style>${keyframes}</style>
-    <div class="board-wrap">
-      <div class="board" style="width:${boardSize}px;height:${boardSize}px;">
-        ${cells}
-        <div class="center-panel">
-          <h3>MONOPOLY LIVE</h3>
-          <p>${escapeHtml(boardLabel)}</p>
-          <p>总回合：${game.turn_number}</p>
-          <p>独立对局页只渲染棋盘与日志，不再刷新大厅布局。</p>
-        </div>
-        ${tokens}
-      </div>
-    </div>
-  `;
-
+  const animateTurn = !rebuilt && movingPath.length > 1 && state.lastAnimatedTurn !== game.turn_number;
+  const currentPlayer = game.players.find((player) => player.player_id === game.current_player_id);
+  const winner = game.players.find((player) => player.player_id === game.winner_id);
+  const boardLabel = game.winner_id
+    ? `胜者：${winner ? winner.name : "-"}`
+    : `当前轮到：${currentPlayer ? currentPlayer.name : "-"}`;
+  const actionSummary = describeLastAction(game);
+  updateBoardCells(game);
+  updateBoardTokens(game, boardSize, animateTurn, movedPlayerId, movingPath);
+  boardDom.centerLabelEl.textContent = boardLabel;
+  boardDom.centerActionEl.textContent = actionSummary.actionText;
+  boardDom.centerTurnEl.textContent = actionSummary.detailText;
+  boardDom.centerHintEl.textContent = BOARD_HINT_TEXT;
   el.currentPlayerLabel.textContent = boardLabel;
   state.lastAnimatedTurn = game.turn_number;
 }
 
 function renderGame() {
   if (!state.room) {
+    clearBoardDom();
     el.gameSummaryText.textContent = "未找到房间信息。";
     el.boardMount.innerHTML = "<div class='log-item'>请返回大厅重新进入房间。</div>";
+    el.gameRulesCard?.classList.add("hidden");
     el.turnEvents.innerHTML = "";
     el.systemLogs.innerHTML = "";
     el.rankingTable.innerHTML = "";
@@ -330,8 +515,10 @@ function renderGame() {
   el.dissolveButton.disabled = !host;
 
   if (!game) {
+    clearBoardDom();
     el.gameSummaryText.textContent = `房间 ${state.room.room_code} 尚未开局。`;
     el.boardMount.innerHTML = "<div class='log-item'>等待房主开始游戏。</div>";
+    el.gameRulesCard?.classList.add("hidden");
     el.turnEvents.innerHTML = "<div class='log-item'>等待回合事件。</div>";
     el.systemLogs.innerHTML = "";
     el.rankingTable.innerHTML = "<div class='log-item'>等待资产榜。</div>";
@@ -345,6 +532,7 @@ function renderGame() {
   el.gameSummaryText.textContent = game.winner_id
     ? `胜者：${game.players.find((player) => player.player_id === game.winner_id)?.name || "-"}`
     : `当前行动：${current ? current.name : "-"}`;
+  el.gameRulesCard?.classList.remove("hidden");
 
   renderBoard(game);
   renderRanking(game);
@@ -499,4 +687,11 @@ reconnectSavedSession().catch((error) => {
   state.room = null;
   renderGame();
   setMessage(error.message || "未找到可恢复的房间。");
+});
+
+let resizeTimer = null;
+window.addEventListener("resize", () => {
+  if (!state.room?.game) return;
+  clearTimeout(resizeTimer);
+  resizeTimer = setTimeout(() => renderBoard(state.room.game), 120);
 });

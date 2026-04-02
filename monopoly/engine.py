@@ -72,11 +72,16 @@ class GameEngine:
         return ranking
 
     def snapshot(self) -> dict:
+        players = []
+        for player in self.state.players:
+            item = asdict(player)
+            item["net_worth"] = self.calculate_net_worth(player)
+            players.append(item)
         return {
             "turn_number": self.state.turn_number,
             "winner_id": self.state.winner_id,
             "current_player_id": None if self.state.winner_id else self.current_player().player_id,
-            "players": [asdict(player) for player in self.state.players],
+            "players": players,
             "board": [asdict(space) for space in self.state.board],
             "logs": list(self.state.logs),
             "last_turn": self.state.last_turn,

@@ -45,12 +45,44 @@
       </section>
 
       <section class="panel game-grid">
-        <div class="card board-card">
-          <div class="board-header">
-            <h2>棋盘</h2>
-            <div id="currentPlayerLabel">等待开局</div>
+        <div class="board-column">
+          <div class="card board-card">
+            <div class="board-header">
+              <h2>棋盘</h2>
+              <div id="currentPlayerLabel">等待开局</div>
+            </div>
+            <div id="boardMount"></div>
           </div>
-          <div id="boardMount"></div>
+
+          <div class="card game-rules-card hidden" id="gameRulesCard">
+            <h2>本局规则</h2>
+            <div class="rules-list">
+              <div class="rule-item">
+                <strong>自动托管</strong>
+                <span>所有玩家按开局选定策略自动掷骰、移动、买地、建房、抵押和结算。</span>
+              </div>
+              <div class="rule-item">
+                <strong>起点薪资</strong>
+                <span>任何玩家只要经过起点都会自动领取 ¥200，不区分房主与普通玩家。</span>
+              </div>
+              <div class="rule-item">
+                <strong>地产归属</strong>
+                <span>无主地产才能购买；别人已经买下的地产不能再次购买，只会支付租金或回到自己地产。</span>
+              </div>
+              <div class="rule-item">
+                <strong>特殊事件</strong>
+                <span>监狱、机会、公益金、税费、拍卖与抽卡都会自动执行并写入右侧日志。</span>
+              </div>
+              <div class="rule-item">
+                <strong>现金不足</strong>
+                <span>系统会先自动卖房、再抵押地产；仍不足时即判定破产并淘汰。</span>
+              </div>
+              <div class="rule-item">
+                <strong>结束条件</strong>
+                <span>只剩 1 名玩家未破产时结束，右侧资产榜显示最终排名。</span>
+              </div>
+            </div>
+          </div>
         </div>
 
         <div class="side-stack">

@@ -66,5 +66,5 @@ class GameState:
     current_player_index: int = 0
     turn_number: int = 0
     winner_id: str | None = None
-    logs: deque[str] = field(default_factory=lambda: deque(maxlen=18))
+    logs: deque[str] = field(default_factory=lambda: deque(maxlen=15))
     last_turn: dict = field(default_factory=dict)

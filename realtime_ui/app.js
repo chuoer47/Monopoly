@@ -10,6 +10,10 @@ const state = {
   preopenedGameWindow: null,
   strategyLibrary: [],
   editingLibraryStrategyId: null,
+  roomStrategyDirty: false,
+  roomStrategyMode: "builtin",
+  roomBuiltinStrategyKey: "",
+  roomCustomStrategyId: "",
 };
 
 const sessionKey = "monopoly_realtime_session";
@@ -169,6 +173,10 @@ function resetClientState(message = "", type = "info") {
   state.roomCode = null;
   state.playerId = null;
   state.launchedGameRoomCode = null;
+  state.roomStrategyDirty = false;
+  state.roomStrategyMode = "builtin";
+  state.roomBuiltinStrategyKey = "";
+  state.roomCustomStrategyId = "";
   renderApp();
   setMessage(message, type);
 }
@@ -270,14 +278,42 @@ function libraryStrategyForRoomPlayer(player) {
     || null;
 }
 
+function syncRoomStrategyDraft(force = false) {
+  if (!state.room) return;
+  const me = currentPlayer();
+  if (!me) return;
+
+  const matched = libraryStrategyForRoomPlayer(me) || state.strategyLibrary[0] || null;
+  const builtinFallback = state.room.builtin_strategies[0]?.key || "steady";
+
+  if (force || !state.roomStrategyDirty) {
+    state.roomStrategyMode = me.strategy_mode || "builtin";
+    state.roomBuiltinStrategyKey = me.builtin_strategy_key || builtinFallback;
+    state.roomCustomStrategyId = matched?.id || "";
+    return;
+  }
+
+  if (!state.room.builtin_strategies.some((item) => item.key === state.roomBuiltinStrategyKey)) {
+    state.roomBuiltinStrategyKey = builtinFallback;
+  }
+  if (state.roomStrategyMode === "custom" && state.roomCustomStrategyId) {
+    const exists = state.strategyLibrary.some((item) => item.id === state.roomCustomStrategyId);
+    if (!exists) {
+      state.roomCustomStrategyId = state.strategyLibrary[0]?.id || "";
+    }
+  }
+}
+
 function syncRoomStrategyControls() {
   if (!state.room) return;
   const me = currentPlayer();
   if (!me) return;
 
-  const isCustom = me.strategy_mode === "custom";
+  syncRoomStrategyDraft();
+
+  const isCustom = state.roomStrategyMode === "custom";
   el.strategyModeRadios.forEach((radio) => {
-    radio.checked = radio.value === me.strategy_mode;
+    radio.checked = radio.value === state.roomStrategyMode;
   });
   el.builtinStrategyForm.classList.toggle("hidden", isCustom);
   el.customStrategyForm.classList.toggle("hidden", !isCustom);
@@ -285,7 +321,7 @@ function syncRoomStrategyControls() {
   el.builtinStrategySelect.innerHTML = state.room.builtin_strategies.map((item) => (
     `<option value="${item.key}">${escapeHtml(item.name)} | ${escapeHtml(item.description)}</option>`
   )).join("");
-  el.builtinStrategySelect.value = me.builtin_strategy_key;
+  el.builtinStrategySelect.value = state.roomBuiltinStrategyKey;
 
   if (state.strategyLibrary.length === 0) {
     el.roomCustomStrategySelect.innerHTML = "<option value=''>请先在大厅策略库保存至少一个策略</option>";
@@ -299,12 +335,20 @@ function syncRoomStrategyControls() {
     `<option value="${item.id}">${escapeHtml(item.name)} | ${escapeHtml(item.description)}</option>`
   )).join("");
 
-  const matched = libraryStrategyForRoomPlayer(me) || state.strategyLibrary[0];
-  el.roomCustomStrategySelect.value = matched.id;
-  if (me.strategy_mode === "custom") {
-    el.roomCustomStrategyHint.textContent = `当前房间已绑定：${me.custom_strategy_name}`;
+  const fallbackId = state.strategyLibrary[0]?.id || "";
+  if (!state.roomCustomStrategyId) {
+    state.roomCustomStrategyId = fallbackId;
+  }
+  el.roomCustomStrategySelect.value = state.roomCustomStrategyId || fallbackId;
+  if (state.roomStrategyMode === "custom") {
+    const selected = state.strategyLibrary.find((item) => item.id === el.roomCustomStrategySelect.value);
+    const baseText = state.roomStrategyDirty
+      ? `待保存：${selected?.name || "未选择"}`
+      : `当前房间已绑定：${me.custom_strategy_name}`;
+    el.roomCustomStrategyHint.textContent = baseText;
   } else {
-    el.roomCustomStrategyHint.textContent = `当前选中：${matched.name}`;
+    const selected = state.strategyLibrary.find((item) => item.id === el.roomCustomStrategySelect.value);
+    el.roomCustomStrategyHint.textContent = `当前选中：${selected?.name || "-"}`;
   }
 }
 
@@ -416,6 +460,7 @@ async function createRoom() {
   const payload = await request("/api/rooms/create", { player_name: el.createName.value.trim() || "玩家" });
   state.suppressReconnect = false;
   state.launchedGameRoomCode = null;
+  state.roomStrategyDirty = false;
   state.room = payload.room;
   state.roomCode = payload.room_code;
   state.playerId = payload.player_id;
@@ -430,6 +475,7 @@ async function joinRoom() {
   const payload = await request(`/api/rooms/${roomCode}/join`, { player_name: el.joinName.value.trim() || "玩家" });
   state.suppressReconnect = false;
   state.launchedGameRoomCode = null;
+  state.roomStrategyDirty = false;
   state.room = payload.room;
   state.roomCode = payload.room_code;
   state.playerId = payload.player_id;
@@ -444,6 +490,7 @@ async function reconnectSavedSession() {
   if (!saved) return;
   const payload = await request(`/api/rooms/${saved.roomCode}/reconnect`, { player_id: saved.playerId });
   state.suppressReconnect = false;
+  state.roomStrategyDirty = false;
   state.room = payload.room;
   state.roomCode = payload.room_code;
   state.playerId = payload.player_id;
@@ -521,9 +568,9 @@ function deleteLibraryStrategy() {
 
 async function saveRoomStrategy() {
   if (!state.roomCode || !state.playerId) return;
-  const mode = el.strategyModeRadios.find((radio) => radio.checked)?.value || "builtin";
+  const mode = state.roomStrategyMode || "builtin";
   if (mode === "custom") {
-    const strategy = state.strategyLibrary.find((item) => item.id === el.roomCustomStrategySelect.value);
+    const strategy = state.strategyLibrary.find((item) => item.id === state.roomCustomStrategyId);
     if (!strategy) {
       throw new Error("请先在大厅策略库中保存一个自定义策略。");
     }
@@ -535,6 +582,8 @@ async function saveRoomStrategy() {
       custom_strategy_source: strategy.source,
     });
     state.room = response.room;
+    state.roomStrategyDirty = false;
+    syncRoomStrategyDraft(true);
     renderApp();
     setMessage(`已选择自定义策略：${strategy.name}`, "success");
     return;
@@ -543,9 +592,11 @@ async function saveRoomStrategy() {
   const response = await request(`/api/rooms/${state.roomCode}/strategy`, {
     player_id: state.playerId,
     strategy_mode: "builtin",
-    builtin_strategy_key: el.builtinStrategySelect.value,
+    builtin_strategy_key: state.roomBuiltinStrategyKey,
   });
   state.room = response.room;
+  state.roomStrategyDirty = false;
+  syncRoomStrategyDraft(true);
   renderApp();
   setMessage("已保存内置策略选择。", "success");
 }
@@ -713,16 +764,26 @@ function setupEvents() {
   });
   el.roomCustomStrategySelect.addEventListener("change", () => {
     const strategy = state.strategyLibrary.find((item) => item.id === el.roomCustomStrategySelect.value);
+    state.roomStrategyDirty = true;
+    state.roomCustomStrategyId = el.roomCustomStrategySelect.value;
     if (strategy) {
-      el.roomCustomStrategyHint.textContent = `当前选中：${strategy.name}`;
+      el.roomCustomStrategyHint.textContent = `待保存：${strategy.name}`;
     }
   });
   el.strategyModeRadios.forEach((radio) => {
     radio.addEventListener("change", () => {
       const custom = radio.value === "custom" && radio.checked;
+      if (!radio.checked) return;
+      state.roomStrategyDirty = true;
+      state.roomStrategyMode = radio.value;
       el.builtinStrategyForm.classList.toggle("hidden", custom);
       el.customStrategyForm.classList.toggle("hidden", !custom);
+      syncRoomStrategyControls();
     });
+  });
+  el.builtinStrategySelect.addEventListener("change", () => {
+    state.roomStrategyDirty = true;
+    state.roomBuiltinStrategyKey = el.builtinStrategySelect.value;
   });
 
   window.addEventListener("storage", (event) => {
