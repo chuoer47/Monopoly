@@ -3,7 +3,7 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>Monopoly Realtime</title>
+    <title>Monopoly Realtime Lobby</title>
     <link rel="stylesheet" href="/static/styles.css" />
   </head>
   <body>
@@ -11,7 +11,7 @@
       <header class="hero">
         <div>
           <h1>Monopoly Realtime</h1>
-          <p>真正多人实时联机，每个人独立提交自己的托管策略。</p>
+          <p>大厅只做建房、准备和策略选择。开局后自动切到独立对局页，避免房间页面持续闪动。</p>
         </div>
         <div class="hero-badge" id="connectionBadge">未连接</div>
       </header>
@@ -33,6 +33,42 @@
             <button id="joinRoomButton">加入房间</button>
           </div>
         </div>
+
+        <div class="panel">
+          <div class="card strategy-library-card">
+            <div class="section-header">
+              <div>
+                <h2>大厅策略库</h2>
+                <p>先在大厅命名并保存自定义策略。进入房间后只选择，不在房间里写代码。</p>
+              </div>
+              <div class="header-actions">
+                <button class="secondary" id="newLibraryStrategyButton">新建策略</button>
+                <button class="secondary" id="duplicateLibraryStrategyButton">复制当前</button>
+                <button class="danger-button" id="deleteLibraryStrategyButton">删除当前</button>
+              </div>
+            </div>
+
+            <div class="library-grid">
+              <div>
+                <label>已保存的本地策略</label>
+                <div id="libraryStrategyList" class="strategy-library-list"></div>
+              </div>
+              <div>
+                <label>策略名称</label>
+                <input id="libraryStrategyName" maxlength="32" placeholder="例如：校园稳健流" />
+                <label>策略描述</label>
+                <input id="libraryStrategyDescription" maxlength="80" placeholder="简短描述这个托管策略的风格" />
+                <label>策略代码</label>
+                <textarea id="libraryStrategySource" spellcheck="false"></textarea>
+                <div class="library-footer">
+                  <button class="secondary" id="resetLibraryTemplateButton">恢复模板</button>
+                  <button id="saveLibraryStrategyButton">保存到本地策略库</button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
         <div id="authMessageBox" class="message-box auth-message-box"></div>
       </section>
 
@@ -46,6 +82,7 @@
               </div>
               <button class="secondary" id="copyRoomButton">复制房间号</button>
             </div>
+
             <div class="control-row">
               <label class="inline-label">
                 棋子配速
@@ -54,6 +91,7 @@
               <span id="animationLabel">170 ms / 格</span>
               <button class="secondary" id="applyAnimationButton">应用</button>
             </div>
+
             <div class="control-row">
               <button id="readyButton">准备</button>
               <button class="secondary" id="unreadyButton">取消准备</button>
@@ -62,7 +100,6 @@
               <button class="secondary" id="resumeButton">继续</button>
               <button class="danger-button" id="dissolveButton">解散房间</button>
             </div>
-            <div id="messageBox" class="message-box"></div>
           </div>
 
           <div class="card">
@@ -71,47 +108,34 @@
           </div>
         </div>
 
-        <div class="middle-grid">
+        <div class="middle-grid room-middle-grid">
           <div class="card">
-            <h2>我的策略</h2>
+            <h2>我的托管策略</h2>
             <div class="strategy-mode-row">
               <label><input type="radio" name="strategyMode" value="builtin" checked /> 内置策略</label>
-              <label><input type="radio" name="strategyMode" value="custom" /> 自定义 Python</label>
+              <label><input type="radio" name="strategyMode" value="custom" /> 自定义策略</label>
             </div>
+
             <div id="builtinStrategyForm">
               <label>选择内置策略</label>
               <select id="builtinStrategySelect"></select>
             </div>
+
             <div id="customStrategyForm" class="hidden">
-              <label>策略名称</label>
-              <input id="customStrategyName" maxlength="32" />
-              <label>策略描述</label>
-              <input id="customStrategyDescription" maxlength="80" />
-              <label>策略代码</label>
-              <textarea id="customStrategySource" spellcheck="false"></textarea>
+              <label>从大厅策略库中选择</label>
+              <select id="roomCustomStrategySelect"></select>
+              <div id="roomCustomStrategyHint" class="inline-help"></div>
+              <button class="secondary" id="openStrategyLibraryButton">在新标签打开大厅策略库</button>
             </div>
-            <button id="saveStrategyButton">保存策略</button>
+
+            <button id="saveStrategyButton">保存策略选择</button>
           </div>
 
           <div class="card">
-            <h2>实时日志</h2>
-            <div id="turnEvents" class="log-box"></div>
-            <h3>系统日志</h3>
-            <div id="systemLogs" class="log-box small"></div>
-          </div>
-        </div>
-
-        <div class="bottom-grid">
-          <div class="card board-card">
-            <div class="board-header">
-              <h2>棋盘</h2>
-              <div id="turnInfoLabel">等待开局</div>
-            </div>
-            <div id="boardMount"></div>
-          </div>
-          <div class="card">
-            <h2>资产排名</h2>
-            <div id="rankingTable"></div>
+            <h2>独立对局页</h2>
+            <p id="gameLaunchText" class="card-copy">开局后会自动进入独立对局页。大厅页不再实时重绘棋盘。</p>
+            <button id="openGamePageButton">打开对局页面</button>
+            <div id="messageBox" class="message-box"></div>
           </div>
         </div>
       </section>

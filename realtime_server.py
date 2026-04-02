@@ -9,6 +9,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from multiplayer.service import RoomService
+from multiplayer.strategy_runtime import validate_custom_source
 
 
 BASE_DIR = Path(__file__).resolve().parent
@@ -57,14 +58,31 @@ class StrategyPayload(BaseModel):
     custom_strategy_source: str | None = None
 
 
+class StrategyValidatePayload(BaseModel):
+    source: str
+
+
 @app.get("/")
 async def index() -> FileResponse:
     return FileResponse(STATIC_DIR / "index.html")
 
 
+@app.get("/play")
+async def play() -> FileResponse:
+    return FileResponse(STATIC_DIR / "game.html")
+
+
 @app.get("/health")
 async def health() -> dict[str, str]:
     return {"status": "ok"}
+
+
+@app.post("/api/strategies/validate")
+async def validate_strategy(payload: StrategyValidatePayload) -> dict[str, bool]:
+    error = validate_custom_source((payload.source or "").replace("\r\n", "\n"))
+    if error:
+        raise HTTPException(status_code=400, detail=error)
+    return {"ok": True}
 
 
 @app.post("/api/rooms/create")

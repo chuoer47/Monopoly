@@ -6,21 +6,44 @@ const state = {
   pingTimer: null,
   reconnectTimer: null,
   suppressReconnect: false,
-  editorDirty: false,
-  lastAnimatedTurn: null,
+  launchedGameRoomCode: null,
+  preopenedGameWindow: null,
+  strategyLibrary: [],
+  editingLibraryStrategyId: null,
 };
 
 const sessionKey = "monopoly_realtime_session";
-const colorStyles = {
-  brown: "#8d5a3b",
-  lightblue: "#6ab9d8",
-  pink: "#d56c95",
-  orange: "#e48b3d",
-  red: "#d75652",
-  yellow: "#d9b43a",
-  green: "#3f9562",
-  darkblue: "#2d5596",
-};
+const strategyLibraryKey = "monopoly_realtime_strategy_library_v1";
+const initialView = new URLSearchParams(window.location.search).get("view");
+const skipReconnect = initialView === "library";
+
+const DEFAULT_CUSTOM_SOURCE = `def decide(ctx):
+    phase = ctx["phase"]
+    cash = ctx["player"]["cash"]
+    space = ctx["space"]
+
+    if phase == "land" and space and space["price"]:
+        should_buy = cash - space["price"] >= 260 and space["price"] <= 280
+        return {"buy_property": should_buy}
+
+    if phase == "auction" and space and space["price"]:
+        max_bid = min(max(0, cash - 240), int(space["price"] * 0.95))
+        return {"max_auction_bid": max_bid}
+
+    if phase == "jail":
+        return {
+            "pay_to_leave_jail": cash >= 320 or ctx["player"]["jail_turns"] >= 2,
+            "use_jail_card": ctx["player"]["get_out_of_jail_cards"] > 0,
+        }
+
+    if phase == "invest":
+        return {"build_budget": max(0, cash - 320)}
+
+    if phase == "unmortgage":
+        return {"unmortgage_budget": max(0, cash - 280)}
+
+    return {}
+`;
 
 const el = {
   connectionBadge: document.getElementById("connectionBadge"),
@@ -32,6 +55,15 @@ const el = {
   joinRoomCode: document.getElementById("joinRoomCode"),
   joinName: document.getElementById("joinName"),
   joinRoomButton: document.getElementById("joinRoomButton"),
+  libraryStrategyList: document.getElementById("libraryStrategyList"),
+  libraryStrategyName: document.getElementById("libraryStrategyName"),
+  libraryStrategyDescription: document.getElementById("libraryStrategyDescription"),
+  libraryStrategySource: document.getElementById("libraryStrategySource"),
+  newLibraryStrategyButton: document.getElementById("newLibraryStrategyButton"),
+  duplicateLibraryStrategyButton: document.getElementById("duplicateLibraryStrategyButton"),
+  deleteLibraryStrategyButton: document.getElementById("deleteLibraryStrategyButton"),
+  resetLibraryTemplateButton: document.getElementById("resetLibraryTemplateButton"),
+  saveLibraryStrategyButton: document.getElementById("saveLibraryStrategyButton"),
   roomCodeLabel: document.getElementById("roomCodeLabel"),
   roomStatusLabel: document.getElementById("roomStatusLabel"),
   copyRoomButton: document.getElementById("copyRoomButton"),
@@ -44,20 +76,17 @@ const el = {
   pauseButton: document.getElementById("pauseButton"),
   resumeButton: document.getElementById("resumeButton"),
   dissolveButton: document.getElementById("dissolveButton"),
-  messageBox: document.getElementById("messageBox"),
   playersList: document.getElementById("playersList"),
   builtinStrategyForm: document.getElementById("builtinStrategyForm"),
   customStrategyForm: document.getElementById("customStrategyForm"),
   builtinStrategySelect: document.getElementById("builtinStrategySelect"),
-  customStrategyName: document.getElementById("customStrategyName"),
-  customStrategyDescription: document.getElementById("customStrategyDescription"),
-  customStrategySource: document.getElementById("customStrategySource"),
+  roomCustomStrategySelect: document.getElementById("roomCustomStrategySelect"),
+  roomCustomStrategyHint: document.getElementById("roomCustomStrategyHint"),
+  openStrategyLibraryButton: document.getElementById("openStrategyLibraryButton"),
   saveStrategyButton: document.getElementById("saveStrategyButton"),
-  turnEvents: document.getElementById("turnEvents"),
-  systemLogs: document.getElementById("systemLogs"),
-  boardMount: document.getElementById("boardMount"),
-  rankingTable: document.getElementById("rankingTable"),
-  turnInfoLabel: document.getElementById("turnInfoLabel"),
+  openGamePageButton: document.getElementById("openGamePageButton"),
+  gameLaunchText: document.getElementById("gameLaunchText"),
+  messageBox: document.getElementById("messageBox"),
   strategyModeRadios: Array.from(document.querySelectorAll('input[name="strategyMode"]')),
 };
 
@@ -107,7 +136,16 @@ function currentPlayer() {
 }
 
 function isHost() {
-  return state.room && state.room.host_player_id === state.playerId;
+  return state.room?.host_player_id === state.playerId;
+}
+
+function escapeHtml(value) {
+  return String(value ?? "")
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;")
+    .replaceAll("'", "&#39;");
 }
 
 function setMessage(text = "", type = "error") {
@@ -130,50 +168,182 @@ function resetClientState(message = "", type = "info") {
   state.room = null;
   state.roomCode = null;
   state.playerId = null;
-  state.editorDirty = false;
-  state.lastAnimatedTurn = null;
-  renderRoom();
+  state.launchedGameRoomCode = null;
+  renderApp();
   setMessage(message, type);
 }
 
-function escapeHtml(value) {
-  return String(value ?? "")
-    .replaceAll("&", "&amp;")
-    .replaceAll("<", "&lt;")
-    .replaceAll(">", "&gt;")
-    .replaceAll('"', "&quot;")
-    .replaceAll("'", "&#39;");
+function roomStatusLabel(status) {
+  const statusMap = {
+    lobby: "大厅中",
+    running: "进行中",
+    paused: "已暂停",
+    finished: "已结束",
+    closed: "已关闭",
+  };
+  return statusMap[status] || status;
 }
 
-function boardGridPosition(index) {
-  if (index === 0) return [10, 10];
-  if (index >= 1 && index <= 9) return [10, 10 - index];
-  if (index === 10) return [10, 0];
-  if (index >= 11 && index <= 19) return [10 - (index - 10), 0];
-  if (index === 20) return [0, 0];
-  if (index >= 21 && index <= 29) return [0, index - 20];
-  if (index === 30) return [0, 10];
-  return [index - 30, 10];
+function nowId() {
+  if (window.crypto?.randomUUID) {
+    return window.crypto.randomUUID();
+  }
+  return `strategy_${Date.now()}_${Math.random().toString(16).slice(2, 10)}`;
 }
 
-function tokenPosition(index, slot, boardSize) {
-  const cell = boardSize / 11;
-  const [row, col] = boardGridPosition(index);
-  const baseX = col * cell + cell / 2;
-  const baseY = row * cell + cell / 2;
-  const offsets = [
-    [-16, -16],
-    [12, -16],
-    [-16, 12],
-    [12, 12],
-    [-2, -2],
-    [26, 26],
-  ];
-  const [dx, dy] = offsets[slot % offsets.length];
-  return [baseX + dx, baseY + dy];
+function createStrategyDraft(overrides = {}) {
+  return {
+    id: overrides.id || nowId(),
+    name: overrides.name || "我的自定义策略",
+    description: overrides.description || "大厅里编写的自定义托管策略。",
+    source: overrides.source || DEFAULT_CUSTOM_SOURCE,
+    updated_at: overrides.updated_at || new Date().toISOString(),
+  };
+}
+
+function readStrategyLibrary() {
+  try {
+    const payload = JSON.parse(localStorage.getItem(strategyLibraryKey));
+    if (!Array.isArray(payload)) return [];
+    return payload
+      .filter((item) => item && typeof item.name === "string" && typeof item.source === "string")
+      .map((item) => createStrategyDraft(item));
+  } catch {
+    return [];
+  }
+}
+
+function writeStrategyLibrary(items) {
+  state.strategyLibrary = items.map((item) => createStrategyDraft(item));
+  localStorage.setItem(strategyLibraryKey, JSON.stringify(state.strategyLibrary));
+  renderStrategyLibrary();
+  syncRoomStrategyControls();
+}
+
+function ensureStrategyLibrarySeeded() {
+  const current = readStrategyLibrary();
+  if (current.length > 0) {
+    state.strategyLibrary = current;
+    return;
+  }
+  const starter = createStrategyDraft({
+    name: "校园稳健策略",
+    description: "默认示例，可直接修改后再用于房间托管。",
+  });
+  writeStrategyLibrary([starter]);
+}
+
+function selectedLibraryStrategy() {
+  return state.strategyLibrary.find((item) => item.id === state.editingLibraryStrategyId) || null;
+}
+
+function loadLibraryDraft(strategy) {
+  const item = strategy || createStrategyDraft();
+  state.editingLibraryStrategyId = strategy ? strategy.id : null;
+  el.libraryStrategyName.value = item.name;
+  el.libraryStrategyDescription.value = item.description;
+  el.libraryStrategySource.value = item.source;
+  renderStrategyLibrary();
+}
+
+function renderStrategyLibrary() {
+  if (state.strategyLibrary.length === 0) {
+    el.libraryStrategyList.innerHTML = "<div class='empty-state'>还没有保存的本地策略。</div>";
+  } else {
+    el.libraryStrategyList.innerHTML = state.strategyLibrary.map((item) => {
+      const active = item.id === state.editingLibraryStrategyId ? " active" : "";
+      return `
+        <button class="strategy-library-item${active}" type="button" data-strategy-id="${item.id}">
+          <strong>${escapeHtml(item.name)}</strong>
+          <span>${escapeHtml(item.description)}</span>
+        </button>
+      `;
+    }).join("");
+  }
+  el.deleteLibraryStrategyButton.disabled = !state.editingLibraryStrategyId;
+}
+
+function libraryStrategyForRoomPlayer(player) {
+  if (!player) return null;
+  return state.strategyLibrary.find((item) => item.source === player.custom_strategy_source)
+    || state.strategyLibrary.find((item) => item.name === player.custom_strategy_name)
+    || null;
+}
+
+function syncRoomStrategyControls() {
+  if (!state.room) return;
+  const me = currentPlayer();
+  if (!me) return;
+
+  const isCustom = me.strategy_mode === "custom";
+  el.strategyModeRadios.forEach((radio) => {
+    radio.checked = radio.value === me.strategy_mode;
+  });
+  el.builtinStrategyForm.classList.toggle("hidden", isCustom);
+  el.customStrategyForm.classList.toggle("hidden", !isCustom);
+
+  el.builtinStrategySelect.innerHTML = state.room.builtin_strategies.map((item) => (
+    `<option value="${item.key}">${escapeHtml(item.name)} | ${escapeHtml(item.description)}</option>`
+  )).join("");
+  el.builtinStrategySelect.value = me.builtin_strategy_key;
+
+  if (state.strategyLibrary.length === 0) {
+    el.roomCustomStrategySelect.innerHTML = "<option value=''>请先在大厅策略库保存至少一个策略</option>";
+    el.roomCustomStrategySelect.disabled = true;
+    el.roomCustomStrategyHint.textContent = "当前浏览器里没有本地自定义策略。";
+    return;
+  }
+
+  el.roomCustomStrategySelect.disabled = false;
+  el.roomCustomStrategySelect.innerHTML = state.strategyLibrary.map((item) => (
+    `<option value="${item.id}">${escapeHtml(item.name)} | ${escapeHtml(item.description)}</option>`
+  )).join("");
+
+  const matched = libraryStrategyForRoomPlayer(me) || state.strategyLibrary[0];
+  el.roomCustomStrategySelect.value = matched.id;
+  if (me.strategy_mode === "custom") {
+    el.roomCustomStrategyHint.textContent = `当前房间已绑定：${me.custom_strategy_name}`;
+  } else {
+    el.roomCustomStrategyHint.textContent = `当前选中：${matched.name}`;
+  }
+}
+
+function gamePageUrl() {
+  const query = new URLSearchParams({
+    roomCode: state.roomCode,
+    playerId: state.playerId,
+  });
+  return `/play?${query.toString()}`;
+}
+
+function openGamePage() {
+  if (!state.roomCode || !state.playerId) return;
+  const url = gamePageUrl();
+  if (state.preopenedGameWindow && !state.preopenedGameWindow.closed) {
+    state.preopenedGameWindow.location.replace(url);
+    state.preopenedGameWindow.focus();
+    return;
+  }
+  const popup = window.open(url, "_blank");
+  if (popup) {
+    state.preopenedGameWindow = popup;
+    return;
+  }
+  window.location.assign(url);
+}
+
+function maybeLaunchGamePage() {
+  if (!state.room || state.room.status === "lobby") return;
+  if (state.launchedGameRoomCode === state.room.room_code) return;
+  state.launchedGameRoomCode = state.room.room_code;
+  openGamePage();
 }
 
 function renderPlayers() {
+  if (!state.room) {
+    el.playersList.innerHTML = "";
+    return;
+  }
   el.playersList.innerHTML = state.room.players.map((player) => {
     const strategyName = player.strategy_mode === "builtin"
       ? state.room.builtin_strategies.find((item) => item.key === player.builtin_strategy_key)?.name || player.builtin_strategy_key
@@ -197,157 +367,13 @@ function renderPlayers() {
   }).join("");
 }
 
-function syncStrategyEditor(force = false) {
-  const me = currentPlayer();
-  if (!me) return;
-  const isCustom = me.strategy_mode === "custom";
-  el.strategyModeRadios.forEach((radio) => {
-    radio.checked = radio.value === me.strategy_mode;
-  });
-  el.builtinStrategyForm.classList.toggle("hidden", isCustom);
-  el.customStrategyForm.classList.toggle("hidden", !isCustom);
-  el.builtinStrategySelect.innerHTML = state.room.builtin_strategies.map((item) => {
-    return `<option value="${item.key}">${escapeHtml(item.name)} | ${escapeHtml(item.description)}</option>`;
-  }).join("");
-  el.builtinStrategySelect.value = me.builtin_strategy_key;
-  if (force || !state.editorDirty) {
-    el.customStrategyName.value = me.custom_strategy_name;
-    el.customStrategyDescription.value = me.custom_strategy_description;
-    el.customStrategySource.value = me.custom_strategy_source;
-  }
-}
+function renderApp() {
+  renderStrategyLibrary();
 
-function renderGame() {
-  const game = state.room.game;
-  if (!game) {
-    el.boardMount.innerHTML = "<div class='log-item'>等待房主开始游戏。</div>";
-    el.turnEvents.innerHTML = "<div class='log-item'>等待回合事件。</div>";
-    el.systemLogs.innerHTML = "";
-    el.rankingTable.innerHTML = "<div class='log-item'>等待开局。</div>";
-    el.turnInfoLabel.textContent = "等待开局";
-    return;
-  }
-
-  el.turnInfoLabel.textContent = game.winner_id ? "游戏结束" : `回合 ${game.turn_number}`;
-  el.turnEvents.innerHTML = (game.last_turn?.events || []).map((line) => `<div class="log-item">${escapeHtml(line)}</div>`).join("") || "<div class='log-item'>暂无事件。</div>";
-  el.systemLogs.innerHTML = (game.logs || []).map((line) => `<div class="log-item">${escapeHtml(line)}</div>`).join("");
-  el.rankingTable.innerHTML = `
-    <div class="ranking-box">
-      <table>
-        <thead>
-          <tr><th>玩家</th><th>策略</th><th>现金</th><th>净资产</th><th>状态</th></tr>
-        </thead>
-        <tbody>
-          ${game.ranking.map((item) => `
-            <tr>
-              <td>${escapeHtml(item["玩家"])}</td>
-              <td>${escapeHtml(item["策略"])}</td>
-              <td>¥${item["现金"]}</td>
-              <td>¥${item["净资产"]}</td>
-              <td>${escapeHtml(item["状态"])}</td>
-            </tr>
-          `).join("")}
-        </tbody>
-      </table>
-    </div>
-  `;
-
-  const board = game.board;
-  const players = game.players;
-  const lastTurn = game.last_turn || {};
-  const movedPlayerId = lastTurn.player_id;
-  const movedPath = lastTurn.path || [];
-  const boardSize = Math.min(760, window.innerWidth < 900 ? window.innerWidth - 88 : 760);
-  const finalPositions = Object.fromEntries(players.map((player) => [player.player_id, player.position]));
-
-  const occupancy = {};
-  players.forEach((player) => {
-    if (!occupancy[player.position]) occupancy[player.position] = [];
-    occupancy[player.position].push(player.player_id);
-  });
-
-  const tokenPositions = {};
-  Object.entries(occupancy).forEach(([index, playerIds]) => {
-    playerIds.forEach((playerId, slot) => {
-      tokenPositions[playerId] = tokenPosition(Number(index), slot, boardSize);
-    });
-  });
-
-  let movingPath = [];
-  if (movedPlayerId && movedPath.length > 0) {
-    const finalSlot = (occupancy[finalPositions[movedPlayerId]] || [movedPlayerId]).indexOf(movedPlayerId);
-    movingPath = movedPath.map((index, stepIndex) => tokenPosition(index, stepIndex === movedPath.length - 1 ? finalSlot : 0, boardSize));
-  }
-
-  const animateTurn = movingPath.length > 1 && state.lastAnimatedTurn !== game.turn_number;
-  const animationDuration = state.room.animation_step_ms * Math.max(1, movingPath.length - 1);
-  const keyframes = animateTurn ? `
-    @keyframes roomMove {
-      ${movingPath.map((point, index) => {
-        const percent = Math.round((index / (movingPath.length - 1)) * 100);
-        return `${percent}% { left:${point[0]}px; top:${point[1]}px; }`;
-      }).join("\n")}
-    }
-  ` : "";
-
-  const cells = board.map((space) => {
-    const [row, col] = boardGridPosition(space.index);
-    const owner = players.find((player) => player.player_id === space.owner_id);
-    const accent = colorStyles[space.color_group] || "#6b7a90";
-    const detail = space.price ? `¥${space.price}` : (space.tax_amount ? `¥${space.tax_amount}` : "");
-    const buildingText = space.houses === 5 ? "酒店" : (space.houses ? `${space.houses} 房` : "");
-    return `
-      <div class="cell" style="grid-row:${row + 1};grid-column:${col + 1};--accent-color:${accent};--owner:${owner ? owner.color : "transparent"};">
-        <div class="cell-accent"></div>
-        <div class="cell-name">${escapeHtml(space.name)}</div>
-        <div class="cell-detail">${escapeHtml(detail)}</div>
-        <div class="cell-owner">${escapeHtml(owner ? owner.name : "银行")}</div>
-        <div class="cell-build">${escapeHtml(buildingText)}${space.mortgaged ? " / 抵押" : ""}</div>
-      </div>
-    `;
-  }).join("");
-
-  const tokens = players.map((player) => {
-    const finalPoint = tokenPositions[player.player_id];
-    const startPoint = animateTurn && player.player_id === movedPlayerId ? movingPath[0] : finalPoint;
-    const style = [
-      `left:${startPoint[0]}px`,
-      `top:${startPoint[1]}px`,
-      `background:${player.color}`,
-      `opacity:${player.bankrupt ? 0.45 : 1}`,
-    ];
-    if (animateTurn && player.player_id === movedPlayerId) {
-      style.push(`animation: roomMove ${animationDuration}ms linear forwards`);
-    }
-    return `<div class="token" style="${style.join(";")}">${player.bankrupt ? "X" : player.token}</div>`;
-  }).join("");
-
-  const currentPlayer = players.find((player) => player.player_id === game.current_player_id);
-  const boardLabel = game.winner_id ? "游戏结束" : `当前行动：${currentPlayer ? currentPlayer.name : "-"}`;
-  el.boardMount.innerHTML = `
-    <style>${keyframes}</style>
-    <div class="board-wrap">
-      <div class="board" style="width:${boardSize}px;height:${boardSize}px;">
-        ${cells}
-        <div class="center-panel">
-          <h3>MONOPOLY LIVE</h3>
-          <p>${escapeHtml(boardLabel)}</p>
-          <p>总回合：${game.turn_number}</p>
-          <p>服务端自动推进，所有客户端实时同步。</p>
-        </div>
-        ${tokens}
-      </div>
-    </div>
-  `;
-
-  state.lastAnimatedTurn = game.turn_number;
-}
-
-function renderRoom() {
   if (!state.room) {
     el.authPanel.classList.remove("hidden");
     el.roomPanel.classList.add("hidden");
-    el.connectionBadge.textContent = "未连接";
+    el.connectionBadge.textContent = skipReconnect ? "策略库模式" : "未连接";
     return;
   }
 
@@ -355,19 +381,12 @@ function renderRoom() {
   el.roomPanel.classList.remove("hidden");
   el.connectionBadge.textContent = state.socket && state.socket.readyState === WebSocket.OPEN ? "已连接" : "连接中";
   el.roomCodeLabel.textContent = state.room.room_code;
-  const statusMap = {
-    lobby: "大厅中",
-    running: "进行中",
-    paused: "已暂停",
-    finished: "已结束",
-  };
-  el.roomStatusLabel.textContent = `状态：${statusMap[state.room.status] || state.room.status}`;
+  el.roomStatusLabel.textContent = `状态：${roomStatusLabel(state.room.status)}`;
   el.animationRange.value = state.room.animation_step_ms;
   el.animationLabel.textContent = `${state.room.animation_step_ms} ms / 格`;
 
   renderPlayers();
-  syncStrategyEditor();
-  renderGame();
+  syncRoomStrategyControls();
 
   const me = currentPlayer();
   const lobby = state.room.status === "lobby";
@@ -375,24 +394,34 @@ function renderRoom() {
 
   el.readyButton.disabled = !lobby || !me || me.ready;
   el.unreadyButton.disabled = !lobby || !me || !me.ready;
-  el.saveStrategyButton.disabled = !lobby;
+  el.saveStrategyButton.disabled = !lobby || !me;
   el.applyAnimationButton.disabled = !host;
   el.startButton.disabled = !host || !lobby;
   el.pauseButton.disabled = !host || state.room.status !== "running";
   el.resumeButton.disabled = !host || state.room.status !== "paused";
   el.dissolveButton.disabled = !host;
+  el.openGamePageButton.disabled = !state.room;
+
+  if (lobby) {
+    el.gameLaunchText.textContent = "开局后会自动进入独立对局页。大厅页不再实时重绘棋盘。";
+    el.openGamePageButton.textContent = "预开对局页面";
+  } else {
+    el.gameLaunchText.textContent = "对局已经在独立页面运行。这里仅保留房间控制，不再渲染棋盘。";
+    el.openGamePageButton.textContent = "重新打开对局页面";
+    maybeLaunchGamePage();
+  }
 }
 
 async function createRoom() {
   const payload = await request("/api/rooms/create", { player_name: el.createName.value.trim() || "玩家" });
   state.suppressReconnect = false;
+  state.launchedGameRoomCode = null;
   state.room = payload.room;
   state.roomCode = payload.room_code;
   state.playerId = payload.player_id;
-  state.editorDirty = false;
   saveSession();
   setMessage("", "info");
-  renderRoom();
+  renderApp();
   connectSocket();
 }
 
@@ -400,13 +429,13 @@ async function joinRoom() {
   const roomCode = el.joinRoomCode.value.trim().toUpperCase();
   const payload = await request(`/api/rooms/${roomCode}/join`, { player_name: el.joinName.value.trim() || "玩家" });
   state.suppressReconnect = false;
+  state.launchedGameRoomCode = null;
   state.room = payload.room;
   state.roomCode = payload.room_code;
   state.playerId = payload.player_id;
-  state.editorDirty = false;
   saveSession();
   setMessage("", "info");
-  renderRoom();
+  renderApp();
   connectSocket();
 }
 
@@ -418,40 +447,152 @@ async function reconnectSavedSession() {
   state.room = payload.room;
   state.roomCode = payload.room_code;
   state.playerId = payload.player_id;
-  state.editorDirty = false;
-  setMessage("", "info");
-  renderRoom();
+  renderApp();
   connectSocket();
 }
 
-async function saveStrategy() {
-  const mode = el.strategyModeRadios.find((radio) => radio.checked)?.value || "builtin";
-  await request(`/api/rooms/${state.roomCode}/strategy`, {
-    player_id: state.playerId,
-    strategy_mode: mode,
-    builtin_strategy_key: el.builtinStrategySelect.value,
-    custom_strategy_name: el.customStrategyName.value.trim() || "我的自定义策略",
-    custom_strategy_description: el.customStrategyDescription.value.trim() || "网页编写的自定义托管策略。",
-    custom_strategy_source: el.customStrategySource.value,
+async function validateStrategySource(source) {
+  await request("/api/strategies/validate", { source });
+}
+
+async function saveLibraryStrategy() {
+  const name = el.libraryStrategyName.value.trim();
+  const description = el.libraryStrategyDescription.value.trim();
+  const source = el.libraryStrategySource.value.replace(/\r\n/g, "\n");
+  if (!name) {
+    throw new Error("请先填写策略名称。");
+  }
+  if (!source.trim()) {
+    throw new Error("策略代码不能为空。");
+  }
+  await validateStrategySource(source);
+
+  const strategy = createStrategyDraft({
+    id: state.editingLibraryStrategyId || nowId(),
+    name,
+    description: description || "大厅里编写的自定义托管策略。",
+    source,
+    updated_at: new Date().toISOString(),
   });
-  state.editorDirty = false;
-  setMessage("策略已保存。", "success");
+
+  const next = state.strategyLibrary.filter((item) => item.id !== strategy.id);
+  next.unshift(strategy);
+  writeStrategyLibrary(next);
+  state.editingLibraryStrategyId = strategy.id;
+  renderStrategyLibrary();
+  setMessage("策略已保存到当前浏览器的大厅策略库。", "success");
+}
+
+function newLibraryStrategy() {
+  loadLibraryDraft(createStrategyDraft({
+    name: "新的自定义策略",
+    description: "大厅里编写的自定义托管策略。",
+  }));
+}
+
+function duplicateLibraryStrategy() {
+  const strategy = selectedLibraryStrategy() || createStrategyDraft({
+    name: el.libraryStrategyName.value.trim() || "新的自定义策略",
+    description: el.libraryStrategyDescription.value.trim() || "大厅里编写的自定义托管策略。",
+    source: el.libraryStrategySource.value || DEFAULT_CUSTOM_SOURCE,
+  });
+  loadLibraryDraft(createStrategyDraft({
+    name: `${strategy.name} 副本`,
+    description: strategy.description,
+    source: strategy.source,
+  }));
+  setMessage("已复制当前策略，请修改后保存。", "info");
+}
+
+function deleteLibraryStrategy() {
+  const selected = selectedLibraryStrategy();
+  if (!selected) return;
+  const confirmed = window.confirm(`确定删除策略「${selected.name}」吗？`);
+  if (!confirmed) return;
+  const next = state.strategyLibrary.filter((item) => item.id !== selected.id);
+  writeStrategyLibrary(next);
+  if (next.length > 0) {
+    loadLibraryDraft(next[0]);
+  } else {
+    loadLibraryDraft(createStrategyDraft());
+  }
+  setMessage("策略已从当前浏览器删除。", "success");
+}
+
+async function saveRoomStrategy() {
+  if (!state.roomCode || !state.playerId) return;
+  const mode = el.strategyModeRadios.find((radio) => radio.checked)?.value || "builtin";
+  if (mode === "custom") {
+    const strategy = state.strategyLibrary.find((item) => item.id === el.roomCustomStrategySelect.value);
+    if (!strategy) {
+      throw new Error("请先在大厅策略库中保存一个自定义策略。");
+    }
+    const response = await request(`/api/rooms/${state.roomCode}/strategy`, {
+      player_id: state.playerId,
+      strategy_mode: "custom",
+      custom_strategy_name: strategy.name,
+      custom_strategy_description: strategy.description,
+      custom_strategy_source: strategy.source,
+    });
+    state.room = response.room;
+    renderApp();
+    setMessage(`已选择自定义策略：${strategy.name}`, "success");
+    return;
+  }
+
+  const response = await request(`/api/rooms/${state.roomCode}/strategy`, {
+    player_id: state.playerId,
+    strategy_mode: "builtin",
+    builtin_strategy_key: el.builtinStrategySelect.value,
+  });
+  state.room = response.room;
+  renderApp();
+  setMessage("已保存内置策略选择。", "success");
 }
 
 async function setReady(ready) {
-  await request(`/api/rooms/${state.roomCode}/ready`, { player_id: state.playerId, ready });
+  const response = await request(`/api/rooms/${state.roomCode}/ready`, { player_id: state.playerId, ready });
+  state.room = response.room;
+  renderApp();
 }
 
 async function setAnimation() {
-  await request(`/api/rooms/${state.roomCode}/animation`, {
+  const response = await request(`/api/rooms/${state.roomCode}/animation`, {
     player_id: state.playerId,
     animation_step_ms: Number(el.animationRange.value),
   });
-  setMessage("配速已更新。", "success");
+  state.room = response.room;
+  renderApp();
+  setMessage("动画配速已更新。", "success");
 }
 
 async function roomControl(action) {
-  await request(`/api/rooms/${state.roomCode}/${action}`, { player_id: state.playerId });
+  const response = await request(`/api/rooms/${state.roomCode}/${action}`, { player_id: state.playerId });
+  if (response.room) {
+    state.room = response.room;
+    renderApp();
+  }
+  return response;
+}
+
+async function startGame() {
+  try {
+    state.preopenedGameWindow = window.open("about:blank", "_blank");
+    if (state.preopenedGameWindow) {
+      state.preopenedGameWindow.document.write("<title>正在进入对局</title><p style='font-family:sans-serif;padding:24px;'>正在进入对局页面...</p>");
+    }
+  } catch {
+    state.preopenedGameWindow = null;
+  }
+  try {
+    await roomControl("start");
+  } catch (error) {
+    if (state.preopenedGameWindow && !state.preopenedGameWindow.closed) {
+      state.preopenedGameWindow.close();
+    }
+    state.preopenedGameWindow = null;
+    throw error;
+  }
 }
 
 async function dissolveRoom() {
@@ -489,10 +630,7 @@ function connectSocket() {
 
   socket.onopen = () => {
     el.connectionBadge.textContent = "已连接";
-    if (state.reconnectTimer) {
-      clearTimeout(state.reconnectTimer);
-      state.reconnectTimer = null;
-    }
+    clearReconnectTimer();
     state.pingTimer = setInterval(() => {
       if (socket.readyState === WebSocket.OPEN) {
         socket.send("ping");
@@ -504,7 +642,7 @@ function connectSocket() {
     const payload = JSON.parse(event.data);
     if (payload.type === "room_state") {
       state.room = payload.room;
-      renderRoom();
+      renderApp();
       return;
     }
     if (payload.type === "room_closed") {
@@ -533,6 +671,24 @@ function connectSocket() {
 function setupEvents() {
   el.createRoomButton.addEventListener("click", () => createRoom().catch((error) => setMessage(error.message)));
   el.joinRoomButton.addEventListener("click", () => joinRoom().catch((error) => setMessage(error.message)));
+
+  el.newLibraryStrategyButton.addEventListener("click", () => newLibraryStrategy());
+  el.duplicateLibraryStrategyButton.addEventListener("click", () => duplicateLibraryStrategy());
+  el.deleteLibraryStrategyButton.addEventListener("click", () => deleteLibraryStrategy());
+  el.resetLibraryTemplateButton.addEventListener("click", () => {
+    el.libraryStrategySource.value = DEFAULT_CUSTOM_SOURCE;
+  });
+  el.saveLibraryStrategyButton.addEventListener("click", () => saveLibraryStrategy().catch((error) => setMessage(error.message)));
+  el.libraryStrategyList.addEventListener("click", (event) => {
+    const target = event.target.closest("[data-strategy-id]");
+    if (!target) return;
+    const strategy = state.strategyLibrary.find((item) => item.id === target.dataset.strategyId);
+    if (strategy) {
+      loadLibraryDraft(strategy);
+      setMessage("", "info");
+    }
+  });
+
   el.copyRoomButton.addEventListener("click", async () => {
     if (state.roomCode) {
       await navigator.clipboard.writeText(state.roomCode);
@@ -541,35 +697,52 @@ function setupEvents() {
   });
   el.readyButton.addEventListener("click", () => setReady(true).catch((error) => setMessage(error.message)));
   el.unreadyButton.addEventListener("click", () => setReady(false).catch((error) => setMessage(error.message)));
-  el.saveStrategyButton.addEventListener("click", () => saveStrategy().catch((error) => setMessage(error.message)));
   el.applyAnimationButton.addEventListener("click", () => setAnimation().catch((error) => setMessage(error.message)));
-  el.startButton.addEventListener("click", () => roomControl("start").catch((error) => setMessage(error.message)));
+  el.startButton.addEventListener("click", () => startGame().catch((error) => setMessage(error.message)));
   el.pauseButton.addEventListener("click", () => roomControl("pause").catch((error) => setMessage(error.message)));
   el.resumeButton.addEventListener("click", () => roomControl("resume").catch((error) => setMessage(error.message)));
   el.dissolveButton.addEventListener("click", () => dissolveRoom().catch((error) => setMessage(error.message)));
+  el.saveStrategyButton.addEventListener("click", () => saveRoomStrategy().catch((error) => setMessage(error.message)));
+  el.openGamePageButton.addEventListener("click", () => openGamePage());
+  el.openStrategyLibraryButton.addEventListener("click", () => {
+    window.open("/?view=library", "_blank");
+  });
 
   el.animationRange.addEventListener("input", () => {
     el.animationLabel.textContent = `${el.animationRange.value} ms / 格`;
   });
-
+  el.roomCustomStrategySelect.addEventListener("change", () => {
+    const strategy = state.strategyLibrary.find((item) => item.id === el.roomCustomStrategySelect.value);
+    if (strategy) {
+      el.roomCustomStrategyHint.textContent = `当前选中：${strategy.name}`;
+    }
+  });
   el.strategyModeRadios.forEach((radio) => {
     radio.addEventListener("change", () => {
       const custom = radio.value === "custom" && radio.checked;
       el.builtinStrategyForm.classList.toggle("hidden", custom);
       el.customStrategyForm.classList.toggle("hidden", !custom);
-      state.editorDirty = true;
     });
   });
 
-  [el.builtinStrategySelect, el.customStrategyName, el.customStrategyDescription, el.customStrategySource].forEach((node) => {
-    node.addEventListener("input", () => {
-      state.editorDirty = true;
-    });
+  window.addEventListener("storage", (event) => {
+    if (event.key === strategyLibraryKey) {
+      state.strategyLibrary = readStrategyLibrary();
+      renderStrategyLibrary();
+      syncRoomStrategyControls();
+    }
   });
 }
 
+ensureStrategyLibrarySeeded();
+loadLibraryDraft(state.strategyLibrary[0] || createStrategyDraft());
 setupEvents();
-renderRoom();
-reconnectSavedSession().catch((error) => {
-  resetClientState(error.message || "未找到可恢复的房间。");
-});
+renderApp();
+
+if (skipReconnect) {
+  setMessage("当前页处于大厅策略库模式，不会自动加入已存在的房间。", "info");
+} else {
+  reconnectSavedSession().catch((error) => {
+    resetClientState(error.message || "未找到可恢复的房间。");
+  });
+}

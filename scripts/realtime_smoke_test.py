@@ -38,6 +38,11 @@ def main() -> None:
     rooms.rooms.clear()
 
     with TestClient(app) as client:
+        if client.get("/play").status_code != 200:
+            raise SystemExit("Realtime smoke test failed: /play page is unavailable.")
+        if client.post("/api/strategies/validate", json={"source": "def decide(ctx):\n    return {}\n"}).status_code != 200:
+            raise SystemExit("Realtime smoke test failed: strategy validation endpoint is unavailable.")
+
         created = post(client, "/api/rooms/create", {"player_name": "Host"})
         room_code = created["room_code"]
         host_id = created["player_id"]

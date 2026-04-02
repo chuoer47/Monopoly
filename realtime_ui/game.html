@@ -1,0 +1,82 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Monopoly Realtime Game</title>
+    <link rel="stylesheet" href="/static/styles.css" />
+  </head>
+  <body>
+    <div class="shell">
+      <header class="hero game-hero">
+        <div>
+          <h1>Monopoly Live</h1>
+          <p id="gameSummaryText">正在连接对局...</p>
+        </div>
+        <div class="hero-actions">
+          <div class="hero-badge" id="connectionBadge">连接中</div>
+          <button class="secondary compact-button" id="backToLobbyButton">返回大厅</button>
+        </div>
+      </header>
+
+      <section class="panel">
+        <div class="card toolbar-card">
+          <div class="toolbar-grid">
+            <div class="toolbar-row">
+              <div class="stat-chip"><span>房间</span><strong id="roomCodeLabel">-</strong></div>
+              <div class="stat-chip"><span>状态</span><strong id="roomStatusLabel">-</strong></div>
+              <div class="stat-chip"><span>回合</span><strong id="turnInfoLabel">-</strong></div>
+            </div>
+
+            <div class="toolbar-row">
+              <label class="inline-label">
+                棋子配速
+                <input id="animationRange" type="range" min="70" max="420" step="10" value="170" />
+              </label>
+              <span id="animationLabel">170 ms / 格</span>
+              <button class="secondary compact-button" id="applyAnimationButton">应用</button>
+              <button class="secondary compact-button" id="pauseButton">暂停</button>
+              <button class="secondary compact-button" id="resumeButton">继续</button>
+              <button class="danger-button compact-button" id="dissolveButton">解散房间</button>
+            </div>
+          </div>
+          <div id="messageBox" class="message-box"></div>
+        </div>
+      </section>
+
+      <section class="panel game-grid">
+        <div class="card board-card">
+          <div class="board-header">
+            <h2>棋盘</h2>
+            <div id="currentPlayerLabel">等待开局</div>
+          </div>
+          <div id="boardMount"></div>
+        </div>
+
+        <div class="side-stack">
+          <div class="card">
+            <h2>玩家资产</h2>
+            <div id="rankingTable"></div>
+          </div>
+
+          <div class="card">
+            <h2>当前玩家</h2>
+            <div id="playersList" class="players-list compact-list"></div>
+          </div>
+
+          <div class="card">
+            <h2>回合事件</h2>
+            <div id="turnEvents" class="log-box"></div>
+          </div>
+
+          <div class="card">
+            <h2>系统日志</h2>
+            <div id="systemLogs" class="log-box small"></div>
+          </div>
+        </div>
+      </section>
+    </div>
+
+    <script src="/static/game.js"></script>
+  </body>
+</html>
