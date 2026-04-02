@@ -58,6 +58,44 @@
                 <input id="libraryStrategyName" maxlength="32" placeholder="例如：校园稳健流" />
                 <label>策略描述</label>
                 <input id="libraryStrategyDescription" maxlength="80" placeholder="简短描述这个托管策略的风格" />
+                <div class="strategy-guide">
+                  <h3>编写说明</h3>
+                  <div class="guide-grid">
+                    <div class="guide-block">
+                      <strong>1. 入口函数</strong>
+                      <p>必须定义 <code>def decide(ctx):</code>。系统会在不同决策阶段重复调用它。</p>
+                    </div>
+                    <div class="guide-block">
+                      <strong>2. 可用阶段</strong>
+                      <p><code>ctx["phase"]</code> 可能是 <code>land</code>、<code>auction</code>、<code>jail</code>、<code>invest</code>、<code>unmortgage</code>。</p>
+                    </div>
+                    <div class="guide-block">
+                      <strong>3. 常用上下文</strong>
+                      <p><code>ctx["player"]</code> 是当前玩家，<code>ctx["space"]</code> 是当前地块，<code>ctx["game"]</code> 提供全局棋盘、玩家列表、日志和上回合信息。</p>
+                    </div>
+                    <div class="guide-block">
+                      <strong>4. 返回值</strong>
+                      <p>返回 <code>dict</code> 或 <code>None</code>。可用键只有 <code>buy_property</code>、<code>max_auction_bid</code>、<code>pay_to_leave_jail</code>、<code>use_jail_card</code>、<code>build_budget</code>、<code>unmortgage_budget</code>。</p>
+                    </div>
+                    <div class="guide-block">
+                      <strong>5. 建议</strong>
+                      <p>先判断阶段，再只返回当前阶段需要的键。不要写导入，不要依赖网络或文件；异常时系统会回退为空决策。</p>
+                    </div>
+                  </div>
+                  <div class="guide-block guide-block-wide">
+                    <strong>最小示例</strong>
+                    <pre><code>def decide(ctx):
+    if ctx["phase"] == "land" and ctx["space"]:
+        price = ctx["space"]["price"] or 0
+        cash = ctx["player"]["cash"]
+        return {"buy_property": cash - price >= 300}
+
+    if ctx["phase"] == "invest":
+        return {"build_budget": max(0, ctx["player"]["cash"] - 350)}
+
+    return {}</code></pre>
+                  </div>
+                </div>
                 <label>策略代码</label>
                 <textarea id="libraryStrategySource" spellcheck="false"></textarea>
                 <div class="library-footer">
