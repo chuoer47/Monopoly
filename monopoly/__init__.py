@@ -1,0 +1,1 @@
+"""Hosted Monopoly game package."""
